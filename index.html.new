@@ -1,0 +1,819 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<title>SSEF ASL Smart Glasses</title>
+<script src="/ort.min.js"></script>
+<style>
+  :root {
+    --bg: #090d14;
+    --card: #121824;
+    --card-2: #0d131d;
+    --border: #232d3f;
+    --text: #f0f6fc;
+    --muted: #8b9bb4;
+    --accent: #38bdf8;
+    --green: #34d399;
+    --amber: #fbbf24;
+    --red: #f87171;
+  }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding-bottom: env(safe-area-inset-bottom, 18px);
+  }
+  header {
+    width: 100%;
+    padding: calc(env(safe-area-inset-top, 10px) + 8px) 16px 10px;
+    background: rgba(18, 24, 36, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    position: sticky;
+    top: 0;
+    z-index: 10;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 0.96rem; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+  .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .dot.err { background: var(--red); box-shadow: 0 0 8px var(--red); }
+
+  .stage-wrap { width: 100%; max-width: 640px; padding: 10px 12px 0; }
+  .stage {
+    position: relative;
+    width: 100%;
+    aspect-ratio: 4 / 3;
+    background: #000;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    overflow: hidden;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.45);
+  }
+  #overlay { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+  .hud-pill {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    background: rgba(9, 13, 20, 0.76);
+    backdrop-filter: blur(6px);
+    border: 1px solid rgba(255,255,255,0.12);
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 0.74rem;
+    color: var(--text);
+  }
+  .hud-pill.left { right: auto; left: 10px; color: var(--green); }
+  .hud-pill.left.moving { color: var(--amber); border-color: rgba(251,191,36,0.4); }
+
+  .hud { width: 100%; max-width: 640px; padding: 10px 12px; display: grid; gap: 10px; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 14px;
+  }
+  .label-sm { font-size: 0.7rem; font-weight: 700; letter-spacing: 0.06em; color: var(--muted); text-transform: uppercase; }
+  .sign-row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+  .big-sign { font-size: 2.6rem; font-weight: 800; color: var(--accent); line-height: 1.05; min-width: 84px; }
+  .word-box {
+    flex: 1;
+    background: var(--card-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 8px 12px;
+    min-height: 54px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+  }
+  .active-word {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 1.35rem;
+    font-weight: 700;
+    color: var(--amber);
+    letter-spacing: 0.08em;
+    min-height: 1.4em;
+  }
+  .hold-bar { width: 100%; height: 6px; background: #1e293b; border-radius: 999px; overflow: hidden; margin-top: 10px; }
+  .hold-fill { height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--green)); transition: width 0.06s linear; }
+
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; min-height: 28px; }
+  .chip {
+    background: #172336;
+    border: 1px solid #2b3f5e;
+    color: #bae6fd;
+    border-radius: 999px;
+    padding: 4px 11px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .chip:active { transform: scale(0.96); }
+
+  .transcript {
+    font-size: 1.25rem;
+    font-weight: 600;
+    min-height: 2.2em;
+    color: var(--green);
+    background: #0b1019;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 12px;
+    margin-top: 6px;
+    word-break: break-word;
+  }
+  .btn-grid { display: flex; gap: 7px; flex-wrap: wrap; margin-top: 10px; }
+  button {
+    background: #1f2937;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 9px 11px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    cursor: pointer;
+    flex: 1 1 auto;
+  }
+  button:active { transform: scale(0.97); }
+  button.primary { background: #0284c7; border-color: #38bdf8; color: #fff; }
+  button.active { background: #065f46; border-color: var(--green); color: #ecfdf5; }
+  button.warn { background: #991b1b; border-color: var(--red); color: #fff; }
+  .metrics { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; color: var(--muted); }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span id="statusDot" class="dot"></span>
+    <span>SSEF Glasses HUD</span>
+  </div>
+  <span id="status" class="metrics">Booting...</span>
+</header>
+
+<div class="stage-wrap">
+  <div class="stage">
+    <canvas id="overlay" width="640" height="480"></canvas>
+    <div id="motionTag" class="hud-pill left">Idle</div>
+    <div id="latTag" class="hud-pill">-- ms | -- FPS</div>
+  </div>
+</div>
+
+<div class="hud">
+  <div class="card">
+    <div class="sign-row">
+      <div>
+        <div class="label-sm">Current Sign</div>
+        <div id="signOut" class="big-sign">---</div>
+        <div id="handTag" class="metrics">Hands: None</div>
+      </div>
+      <div class="word-box">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <span class="label-sm">Active Word (Rest = Commit)</span>
+          <span id="confTag" class="metrics">0%</span>
+        </div>
+        <div id="activeWord" class="active-word"></div>
+      </div>
+    </div>
+
+    <div class="hold-bar"><div id="holdFill" class="hold-fill"></div></div>
+    <div id="suggestions" class="chips"></div>
+
+    <div class="label-sm" style="margin-top:10px;">Spoken Sentence Transcript</div>
+    <div id="sentence" class="transcript"></div>
+
+    <div class="btn-grid">
+      <button id="btnSpeak" class="primary">Speak All</button>
+      <button id="btnCommit">Commit Word</button>
+      <button id="btnAuto" class="active">Auto-TTS: ON</button>
+      <button id="btnCorrect" class="active">Auto-Correct: ON</button>
+      <button id="btnBack">Backspace</button>
+      <button id="btnClear">Clear</button>
+      <button id="btnFlip">Mirror: OFF</button>
+      <button id="btnLog">CSV Log</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="label-sm">Partner Speech-to-Text (Hearing &rarr; Deaf)</div>
+    <div id="voiceOut" class="transcript" style="color:var(--amber); font-size:1.02rem;">Tap "Listen Voice" to transcribe speech...</div>
+    <div class="btn-grid">
+      <button id="btnListen">Listen Voice (STT)</button>
+    </div>
+  </div>
+</div>
+
+<script type="module">
+const statusEl = document.getElementById("status");
+const statusDot = document.getElementById("statusDot");
+let handLandmarker = null;
+let mlpSession = null;
+
+try {
+  statusEl.textContent = "1/3 MediaPipe...";
+  const { FilesetResolver, HandLandmarker } = await import("/vision_bundle.mjs");
+
+  statusEl.textContent = "2/3 Hand Model...";
+  const vision = await FilesetResolver.forVisionTasks("/wasm");
+  try {
+    handLandmarker = await HandLandmarker.createFromOptions(vision, {
+      baseOptions: { modelAssetPath: "/hand_landmarker.task", delegate: "GPU" },
+      runningMode: "VIDEO",
+      numHands: 2,
+      minHandDetectionConfidence: 0.30,
+      minHandPresenceConfidence: 0.25,
+      minTrackingConfidence: 0.25
+    });
+  } catch (gpuErr) {
+    handLandmarker = await HandLandmarker.createFromOptions(vision, {
+      baseOptions: { modelAssetPath: "/hand_landmarker.task", delegate: "CPU" },
+      runningMode: "VIDEO",
+      numHands: 2,
+      minHandDetectionConfidence: 0.30,
+      minHandPresenceConfidence: 0.25,
+      minTrackingConfidence: 0.25
+    });
+  }
+
+  statusEl.textContent = "3/3 Classifier...";
+  ort.env.wasm.wasmPaths = "/";
+  ort.env.wasm.numThreads = 1;
+  mlpSession = await ort.InferenceSession.create("/landmark_mlp.onnx", { executionProviders: ["wasm"] });
+
+  statusEl.textContent = "Offline Ready";
+  statusDot.classList.add("ok");
+} catch (err) {
+  console.error(err);
+  statusEl.textContent = "ERR: " + (err?.message || err);
+  statusDot.classList.add("err");
+  throw err;
+}
+
+const LABELS = [
+  "1","2","3","4","5","6","7","8","9",
+  "A","B","C","D","E","F","G","H","I","J",
+  "L","M","O","P","Q","R","S","T","U","V",
+  "Y","Z","K","N","W","X","0","HELLO","BYE"
+];
+
+/* Curated 420-word offline conversational & ASL fingerspelling vocabulary */
+const DICT = (
+  "A ABOUT ABOVE AFTER AGAIN ALL ALMOST ALONE ALONG ALREADY ALSO ALWAYS AM AMONG AN AND ANIMAL ANOTHER ANY ANYONE " +
+  "ANYTHING ARE AROUND AS ASK AT AWAY BACK BAD BE BECAUSE BEEN BEFORE BEGIN BEHIND BEING BELIEVE BEST BETTER BETWEEN " +
+  "BIG BLUE BOOK BOTH BOY BRING BROTHER BUSY BUT BUY BY BYE CALL CAME CAN CAR CARE CARRY CHANGE CHILD CHILDREN CITY " +
+  "CLASS CLEAN CLOSE COLD COME COULD COUNTRY DAY DEAF DID DIFFERENT DO DOES DOING DONE DOOR DOWN DRINK DRIVE EACH " +
+  "EARLY EARTH EASY EAT END ENOUGH EVEN EVER EVERY EVERYONE EVERYTHING EXAMPLE EYE FACE FAMILY FAR FAST FATHER FEEL " +
+  "FEW FIND FINE FINISH FIRST FOOD FOR FOUND FRIEND FROM FULL GAME GET GIRL GIVE GLASSES GO GOING GOOD GOT GREAT GREEN " +
+  "GROUP GROW HAD HAND HAPPEN HAPPY HARD HAS HAVE HE HEAD HEAR HEARING HELP HER HERE HIGH HIM HIS HOME HOPE HOSPITAL " +
+  "HOT HOUSE HOW HUNGRY HURT I IDEA IF IMPORTANT IN INSIDE INTO IS IT ITS JUST KEEP KIND KNOW LAND LANGUAGE LARGE LAST " +
+  "LATE LATER LEARN LEAVE LEFT LET LETTER LIFE LIGHT LIKE LINE LIST LITTLE LIVE LONG LOOK LOVE MADE MAKE MAN MANY MAY " +
+  "ME MEAN MEDICINE MEET MIGHT MILK MIND MINUTE MISS MONEY MONTH MORE MORNING MOST MOTHER MOVE MUCH MUST MY NAME NEAR " +
+  "NEED NEVER NEW NEXT NIGHT NO NOT NOTHING NOW NUMBER OF OFF OFTEN OH OKAY OLD ON ONCE ONE ONLY OPEN OR OTHER OUR OUT " +
+  "OVER OWN PAGE PAPER PARENT PART PEOPLE PERSON PHONE PICTURE PLACE PLAN PLAY PLEASE POINT PROJECT PUT QUESTION QUICK " +
+  "READ READY REAL REALLY RED RIGHT ROOM RUN SAD SAME SAY SCHOOL SCIENCE SEE SEEM SEND SENTENCE SET SHE SHOULD SHOW " +
+  "SICK SIDE SIGN SISTER SIT SLEEP SMALL SO SOME SOMEONE SOMETHING SOMETIMES SOON SORRY SOUND SPEAK START STAY STOP " +
+  "STORY STUDENT STUDY SUCH SURE SYSTEM TAKE TALK TEACHER TELL THANK THANKS THAT THE THEIR THEM THEN THERE THESE THEY " +
+  "THING THINK THIS THOSE THOUGHT THREE THROUGH TIME TIRED TO TODAY TOGETHER TOLD TOMORROW TOO TURN TWO UNDER UNTIL UP " +
+  "US USE VERY WAIT WALK WANT WATER WAY WE WEEK WELL WENT WERE WHAT WHEN WHERE WHICH WHILE WHITE WHO WHY WILL WITH " +
+  "WITHOUT WOMAN WORD WORK WORLD WOULD WRITE YEAR YES YESTERDAY YOU YOUNG YOUR"
+).split(" ");
+const DICT_SET = new Set(DICT);
+
+function levenshtein(a, b) {
+  const m = a.length, n = b.length;
+  if (Math.abs(m - n) > 2) return 99;
+  const dp = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= n; j++) {
+      const tmp = dp[j];
+      dp[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(prev, dp[j], dp[j - 1]);
+      prev = tmp;
+    }
+  }
+  return dp[n];
+}
+
+function autoCorrectWord(raw) {
+  if (!raw || raw.length < 2 || !/^[A-Z]+$/.test(raw)) return raw;
+  /* Collapse accidental 3+ repeated letters (e.g., HELLLO -> HELLO) */
+  const collapsed = raw.replace(/([A-Z])\1{2,}/g, "$1$1");
+  if (DICT_SET.has(collapsed)) return collapsed;
+
+  const maxDist = collapsed.length <= 4 ? 1 : 2;
+  let bestWord = collapsed;
+  let bestDist = maxDist + 1;
+
+  for (const w of DICT) {
+    if (Math.abs(w.length - collapsed.length) > maxDist) continue;
+    const d = levenshtein(collapsed, w);
+    /* Prefer same starting letter on ties */
+    if (d < bestDist || (d === bestDist && w[0] === collapsed[0] && bestWord[0] !== collapsed[0])) {
+      bestDist = d;
+      bestWord = w;
+    }
+  }
+  return bestWord;
+}
+
+function getSuggestions(prefix) {
+  if (!prefix || !/^[A-Z]+$/.test(prefix)) return [];
+  const collapsed = prefix.replace(/([A-Z])\1{2,}/g, "$1$1");
+  const out = [];
+  if (DICT_SET.has(collapsed)) out.push(collapsed);
+  for (const w of DICT) {
+    if (w.startsWith(collapsed) && w !== collapsed) {
+      out.push(w);
+      if (out.length >= 3) break;
+    }
+  }
+  if (out.length < 3 && collapsed.length >= 2) {
+    const corr = autoCorrectWord(collapsed);
+    if (!out.includes(corr)) out.push(corr);
+  }
+  return out.slice(0, 3);
+}
+
+const canvas = document.getElementById("overlay");
+const ctx = canvas.getContext("2d");
+const signOut = document.getElementById("signOut");
+const handTag = document.getElementById("handTag");
+const confTag = document.getElementById("confTag");
+const holdFill = document.getElementById("holdFill");
+const motionTag = document.getElementById("motionTag");
+const latTag = document.getElementById("latTag");
+const activeWordEl = document.getElementById("activeWord");
+const suggestionsEl = document.getElementById("suggestions");
+const sentenceEl = document.getElementById("sentence");
+
+window.flipCam = false;
+let autoSpeak = true;
+let autoCorrect = true;
+let activeWord = "";
+
+/* Lightweight Web Audio tick so user gets tactile audio confirmation when a sign locks */
+let audioCtx = null;
+function unlockAudio() {
+  if (!audioCtx && ("AudioContext" in window || "webkitAudioContext" in window)) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    audioCtx = new AC();
+  }
+  if (audioCtx && audioCtx.state === "suspended") audioCtx.resume();
+}
+document.addEventListener("pointerdown", unlockAudio, { passive: true });
+
+function playTick(freq = 680) {
+  if (!audioCtx) return;
+  try {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.06, audioCtx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.035);
+    osc.connect(gain);
+    gain.connect(audioCtx.destination);
+    osc.start();
+    osc.stop(audioCtx.currentTime + 0.04);
+  } catch (e) {}
+}
+
+function speak(text) {
+  if (!text || !("speechSynthesis" in window)) return;
+  window.speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text.toLowerCase());
+  u.rate = 1.02;
+  window.speechSynthesis.speak(u);
+}
+
+function renderSuggestions() {
+  suggestionsEl.innerHTML = "";
+  const list = getSuggestions(activeWord);
+  for (const w of list) {
+    const btn = document.createElement("button");
+    btn.className = "chip";
+    btn.textContent = w;
+    btn.onclick = () => {
+      activeWord = w;
+      commitActiveWord(false);
+    };
+    suggestionsEl.appendChild(btn);
+  }
+}
+
+function setActiveWord(w) {
+  activeWord = w;
+  activeWordEl.textContent = activeWord;
+  renderSuggestions();
+}
+
+function commitActiveWord(applyCorrection = true) {
+  if (!activeWord) return;
+  const finalWord = (applyCorrection && autoCorrect) ? autoCorrectWord(activeWord) : activeWord;
+  sentenceEl.textContent += finalWord + " ";
+  if (autoSpeak) speak(finalWord);
+  playTick(880);
+  setActiveWord("");
+  lastLockedLabel = "";
+}
+
+const work = document.createElement("canvas");
+work.width = 640; work.height = 480;
+const wctx = work.getContext("2d");
+
+function handScale(lms) {
+  const dx = lms[9].x - lms[0].x;
+  const dy = lms[9].y - lms[0].y;
+  const dz = lms[9].z - lms[0].z;
+  return Math.max(Math.hypot(dx, dy, dz), 1e-6);
+}
+
+function norm63(lms) {
+  const wx = lms[0].x, wy = lms[0].y, wz = lms[0].z;
+  const scale = handScale(lms);
+  const out = new Float32Array(63);
+  for (let i = 0; i < 21; i++) {
+    out[i * 3 + 0] = (lms[i].x - wx) / scale;
+    out[i * 3 + 1] = (lms[i].y - wy) / scale;
+    out[i * 3 + 2] = (lms[i].z - wz) / scale;
+  }
+  return out;
+}
+
+/* Compute normalized frame-to-frame hand motion energy */
+let prevPts = null;
+function computeMotionEnergy(slots) {
+  const curPts = [];
+  for (const lms of [slots.Left, slots.Right]) {
+    if (!lms) continue;
+    const sc = handScale(lms);
+    for (let i = 0; i < 21; i += 2) {
+      curPts.push(lms[i].x / sc, lms[i].y / sc);
+    }
+  }
+  if (!prevPts || prevPts.length !== curPts.length) {
+    prevPts = curPts;
+    return 0;
+  }
+  let sum = 0;
+  const n = curPts.length / 2;
+  for (let i = 0; i < curPts.length; i += 2) {
+    sum += Math.hypot(curPts[i] - prevPts[i], curPts[i + 1] - prevPts[i + 1]);
+  }
+  prevPts = curPts;
+  return n > 0 ? sum / n : 0;
+}
+
+const EDGES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],[9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]];
+const voteHist = [];
+let candidateLabel = "";
+let holdMs = 0;
+let lastLockedLabel = "";
+let restMs = 0;
+let lastLoopTs = performance.now();
+
+let logging = false;
+const csvRows = ["timestamp_ms,hands,top1_label,confidence,motion_energy,gated,active_word,sentence,infer_ms"];
+
+document.getElementById("btnSpeak").onclick = () => speak(sentenceEl.textContent.trim());
+document.getElementById("btnCommit").onclick = () => commitActiveWord(true);
+document.getElementById("btnAuto").onclick = (e) => {
+  autoSpeak = !autoSpeak;
+  e.target.textContent = `Auto-TTS: ${autoSpeak ? "ON" : "OFF"}`;
+  e.target.classList.toggle("active", autoSpeak);
+};
+document.getElementById("btnCorrect").onclick = (e) => {
+  autoCorrect = !autoCorrect;
+  e.target.textContent = `Auto-Correct: ${autoCorrect ? "ON" : "OFF"}`;
+  e.target.classList.toggle("active", autoCorrect);
+};
+document.getElementById("btnBack").onclick = () => {
+  if (activeWord.length > 0) {
+    setActiveWord(activeWord.slice(0, -1));
+  } else {
+    sentenceEl.textContent = sentenceEl.textContent.trimEnd().slice(0, -1);
+  }
+};
+document.getElementById("btnClear").onclick = () => {
+  setActiveWord("");
+  sentenceEl.textContent = "";
+  lastLockedLabel = "";
+};
+document.getElementById("btnFlip").onclick = (e) => {
+  window.flipCam = !window.flipCam;
+  e.target.textContent = `Mirror: ${window.flipCam ? "ON" : "OFF"}`;
+  e.target.classList.toggle("active", window.flipCam);
+};
+document.getElementById("btnLog").onclick = (e) => {
+  if (!logging) {
+    logging = true; csvRows.length = 1;
+    e.target.textContent = "Save CSV"; e.target.classList.add("warn");
+  } else {
+    logging = false;
+    e.target.textContent = "CSV Log"; e.target.classList.remove("warn");
+    const blob = new Blob([csvRows.join("\n")], { type: "text/csv" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `ssef_smart_hud_${Date.now()}.csv`;
+    a.click();
+  }
+};
+
+const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+if (SpeechRec) {
+  const rec = new SpeechRec();
+  rec.continuous = true; rec.interimResults = true; rec.lang = "en-US";
+  rec.onresult = (ev) => {
+    let txt = "";
+    for (let i = ev.resultIndex; i < ev.results.length; i++) txt += ev.results[i][0].transcript;
+    document.getElementById("voiceOut").textContent = txt.toUpperCase();
+  };
+  document.getElementById("btnListen").onclick = (e) => {
+    rec.start();
+    e.target.classList.add("active");
+    e.target.textContent = "Listening...";
+    statusEl.textContent = "Listening";
+  };
+}
+
+let frames = 0, fpsT0 = performance.now(), fps = 0;
+let latestBmp = null;
+let lastFrameAt = performance.now();
+let decoding = false, pendingJpg = null;
+
+function queueDecode(jpgBytes) {
+  lastFrameAt = performance.now();
+  if (decoding) { pendingJpg = jpgBytes; return; }
+  decoding = true;
+  createImageBitmap(new Blob([jpgBytes], { type: "image/jpeg" }))
+    .then((bmp) => {
+      if (latestBmp) latestBmp.close();
+      latestBmp = bmp;
+    })
+    .catch(() => {})
+    .finally(() => {
+      decoding = false;
+      if (pendingJpg) {
+        const next = pendingJpg;
+        pendingJpg = null;
+        queueDecode(next);
+      }
+    });
+}
+
+(async function streamFrames() {
+  const dec = new TextDecoder();
+  while (true) {
+    const ctrl = new AbortController();
+    lastFrameAt = performance.now();
+    const wd = setInterval(() => {
+      if (performance.now() - lastFrameAt > 1500) ctrl.abort();
+    }, 500);
+    try {
+      const r = await fetch("/stream", { cache: "no-store", signal: ctrl.signal });
+      if (!r.ok || !r.body) throw new Error("stream unavailable");
+      const reader = r.body.getReader();
+      let buf = new Uint8Array(0);
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const merged = new Uint8Array(buf.length + value.length);
+        merged.set(buf);
+        merged.set(value, buf.length);
+        buf = merged;
+
+        while (true) {
+          let hdrEnd = -1;
+          for (let i = 0; i <= buf.length - 4; i++) {
+            if (buf[i] === 13 && buf[i+1] === 10 && buf[i+2] === 13 && buf[i+3] === 10) {
+              hdrEnd = i;
+              break;
+            }
+          }
+          if (hdrEnd === -1) {
+            if (buf.length > 4096) buf = new Uint8Array(0);
+            break;
+          }
+          const hdr = dec.decode(buf.subarray(0, hdrEnd));
+          const m = hdr.match(/Content-Length:\s*(\d+)/i);
+          if (!m) { buf = buf.subarray(hdrEnd + 4); continue; }
+          const len = parseInt(m[1], 10);
+          const start = hdrEnd + 4;
+          if (buf.length < start + len) break;
+          queueDecode(buf.slice(start, start + len));
+          buf = buf.subarray(start + len);
+        }
+      }
+    } catch (e) {
+      await new Promise(res => setTimeout(res, 150));
+    } finally {
+      clearInterval(wd);
+    }
+  }
+})();
+
+async function loop() {
+  const nowTs = performance.now();
+  const dt = Math.min(nowTs - lastLoopTs, 200);
+  lastLoopTs = nowTs;
+
+  if (latestBmp) {
+    const cam = latestBmp;
+    const t0 = performance.now();
+    if (window.flipCam) {
+      wctx.save();
+      wctx.scale(-1, 1);
+      wctx.drawImage(cam, -640, 0, 640, 480);
+      wctx.restore();
+    } else {
+      wctx.drawImage(cam, 0, 0, 640, 480);
+    }
+
+    ctx.clearRect(0, 0, 640, 480);
+    ctx.drawImage(work, 0, 0, 640, 480);
+
+    const res = handLandmarker.detectForVideo(work, performance.now());
+    const feat = new Float32Array(131);
+    let hasL = false, hasR = false, lw = null, rw = null;
+
+    if (res.landmarks && res.landmarks.length > 0) {
+      restMs = 0;
+      const slots = { Left: null, Right: null };
+      const unassigned = [];
+
+      for (let i = 0; i < res.landmarks.length; i++) {
+        const lms = res.landmarks[i];
+        const cat = res.handednesses?.[i]?.[0]?.categoryName;
+        if ((cat === "Left" || cat === "Right") && slots[cat] === null) {
+          slots[cat] = lms;
+        } else {
+          unassigned.push(lms);
+        }
+      }
+      unassigned.sort((a, b) => a[0].x - b[0].x);
+      for (const slotName of ["Left", "Right"]) {
+        if (slots[slotName] === null && unassigned.length > 0) {
+          slots[slotName] = unassigned.shift();
+        }
+      }
+
+      for (const [slotName, lms] of [["Left", slots.Left], ["Right", slots.Right]]) {
+        if (!lms) continue;
+        const isRight = (slotName === "Right");
+        ctx.strokeStyle = isRight ? "#38bdf8" : "#f472b6";
+        ctx.lineWidth = 2.5;
+        for (const [a, b] of EDGES) {
+          ctx.beginPath();
+          ctx.moveTo(lms[a].x * 640, lms[a].y * 480);
+          ctx.lineTo(lms[b].x * 640, lms[b].y * 480);
+          ctx.stroke();
+        }
+        ctx.fillStyle = "#facc15";
+        for (const p of lms) { ctx.beginPath(); ctx.arc(p.x * 640, p.y * 480, 3.2, 0, 6.28); ctx.fill(); }
+      }
+
+      const motion = computeMotionEnergy(slots);
+      const isMoving = motion > 0.085;
+      motionTag.textContent = isMoving ? `Moving (${motion.toFixed(2)})` : `Steady (${motion.toFixed(2)})`;
+      motionTag.classList.toggle("moving", isMoving);
+
+      if (slots.Left)  { feat.set(norm63(slots.Left), 0);   feat[126] = 1.0; hasL = true; lw = slots.Left[0]; }
+      if (slots.Right) { feat.set(norm63(slots.Right), 63); feat[127] = 1.0; hasR = true; rw = slots.Right[0]; }
+
+      if (hasL && hasR) {
+        const relScale = (handScale(slots.Left) + handScale(slots.Right)) / 2.0;
+        feat[128] = (rw.x - lw.x) / relScale;
+        feat[129] = (rw.y - lw.y) / relScale;
+        feat[130] = (rw.z - lw.z) / relScale;
+      }
+
+      const inputName = mlpSession.inputNames[0];
+      const outputName = mlpSession.outputNames[0];
+      const tensor = new ort.Tensor("float32", feat, [1, 131]);
+      const outMap = await mlpSession.run({ [inputName]: tensor });
+      const logits = outMap[outputName].data;
+
+      let maxL = -1e9, bestC = 0;
+      for (let c = 0; c < logits.length; c++) if (logits[c] > maxL) { maxL = logits[c]; bestC = c; }
+      let sumE = 0;
+      const probs = new Float32Array(logits.length);
+      for (let c = 0; c < logits.length; c++) { probs[c] = Math.exp(logits[c] - maxL); sumE += probs[c]; }
+      for (let c = 0; c < logits.length; c++) probs[c] /= sumE;
+
+      /* Motion-energy gating: skip noisy transitional frames */
+      if (!isMoving) {
+        voteHist.push(probs);
+        if (voteHist.length > 5) voteHist.shift();
+      } else if (voteHist.length > 0) {
+        voteHist.shift();
+      }
+
+      let winC = bestC, winConf = probs[bestC];
+      if (voteHist.length > 0) {
+        winConf = 0;
+        for (let c = 0; c < logits.length; c++) {
+          let s = 0;
+          for (const p of voteHist) s += p[c];
+          const avg = s / voteHist.length;
+          if (avg > winConf) { winConf = avg; winC = c; }
+        }
+      }
+
+      const label = LABELS[winC] || String(winC);
+      const htag = (hasL && hasR) ? "L+R" : (hasR ? "R" : "L");
+      const pct = Math.round(winConf * 100);
+      handTag.textContent = `Hands: ${htag}`;
+      confTag.textContent = `${pct}%`;
+
+      if (!isMoving && voteHist.length >= 2 && winConf >= 0.62) {
+        signOut.textContent = label;
+        if (label === candidateLabel) {
+          holdMs += dt;
+        } else {
+          candidateLabel = label;
+          holdMs = dt;
+        }
+        /* Require longer hold (1350ms) to repeat same consecutive letter; 420ms for new sign */
+        const reqHold = (label === lastLockedLabel) ? 1350 : 420;
+        const progress = Math.min(100, (holdMs / reqHold) * 100);
+        holdFill.style.width = `${progress}%`;
+
+        if (holdMs >= reqHold) {
+          holdMs = 0;
+          holdFill.style.width = "0%";
+          lastLockedLabel = label;
+          playTick(680);
+
+          if (label.length > 1) {
+            /* Whole-word sign (e.g., HELLO, BYE) commits immediately */
+            if (activeWord.length > 0) commitActiveWord(true);
+            sentenceEl.textContent += label + " ";
+            if (autoSpeak) speak(label);
+          } else {
+            setActiveWord(activeWord + label);
+          }
+        }
+      } else {
+        signOut.textContent = `${LABELS[bestC]}?`;
+        holdMs = Math.max(0, holdMs - dt * 1.5);
+        holdFill.style.width = `${Math.min(100, (holdMs / 420) * 100)}%`;
+      }
+
+      const inferMs = performance.now() - t0;
+      if (logging) {
+        csvRows.push(`${Date.now()},${htag},${label},${winConf.toFixed(3)},${motion.toFixed(3)},${isMoving ? 1 : 0},"${activeWord}","${sentenceEl.textContent.trim()}",${inferMs.toFixed(1)}`);
+      }
+      latTag.textContent = `${inferMs.toFixed(0)} ms | ${fps.toFixed(0)} FPS`;
+      window.noHandFrames = 0;
+    } else {
+      prevPts = null;
+      window.noHandFrames = (window.noHandFrames || 0) + 1;
+      if (window.noHandFrames > 4) {
+        voteHist.length = 0;
+        candidateLabel = "";
+        holdMs = 0;
+        holdFill.style.width = "0%";
+        handTag.textContent = "Hands: None";
+        confTag.textContent = "0%";
+        signOut.textContent = "---";
+
+        /* Rest-pose segmentation: commit & speak active word after 1.05s of hands lowered */
+        if (activeWord.length > 0) {
+          restMs += dt;
+          const rem = Math.max(0, (1050 - restMs) / 1000).toFixed(1);
+          motionTag.textContent = `Commit in ${rem}s`;
+          motionTag.classList.add("moving");
+          if (restMs >= 1050) {
+            restMs = 0;
+            commitActiveWord(true);
+            motionTag.textContent = "Rest Pose";
+            motionTag.classList.remove("moving");
+          }
+        } else {
+          motionTag.textContent = "Rest Pose";
+          motionTag.classList.remove("moving");
+        }
+      }
+    }
+
+    frames++;
+    const now = performance.now();
+    if (now - fpsT0 >= 1000) { fps = (frames * 1000) / (now - fpsT0); frames = 0; fpsT0 = now; }
+  }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>

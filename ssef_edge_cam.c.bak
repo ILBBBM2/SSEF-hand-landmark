@@ -1,0 +1,296 @@
+#define _GNU_SOURCE
+#include <arpa/inet.h>
+#include <ctype.h>
+#include <dlfcn.h>
+#include <netinet/in.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <time.h>
+#include <unistd.h>
+
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
+
+#define CAM_W 640
+#define CAM_H 480
+#define CAM_BYTES (CAM_W * CAM_H * 3)
+#define MAX_JPG_SIZE (256 * 1024)
+#define JPEG_QUALITY 60
+
+static volatile int g_running = 1;
+static void on_sigint(int sig) { (void)sig; g_running = 0; }
+
+static pthread_mutex_t g_mtx = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t g_jpg[MAX_JPG_SIZE];
+static size_t g_jpg_len = 0;
+static uint64_t g_seq = 0;
+static volatile uint64_t g_last_client_ms = 0;
+
+static uint64_t now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000ULL + (uint64_t)(ts.tv_nsec / 1000000ULL);
+}
+
+typedef struct {
+    uint8_t *buf;
+    size_t len;
+    size_t cap;
+} jpg_writer_t;
+
+static void jpg_write_cb(void *ctx, void *data, int size) {
+    jpg_writer_t *w = (jpg_writer_t *)ctx;
+    if (size > 0 && w->len + (size_t)size <= w->cap) {
+        memcpy(w->buf + w->len, data, (size_t)size);
+        w->len += (size_t)size;
+    }
+}
+
+static const char *mime_for(const char *path) {
+    const char *ext = strrchr(path, '.');
+    if (!ext) return "application/octet-stream";
+    if (strcmp(ext, ".html") == 0) return "text/html";
+    if (strcmp(ext, ".js") == 0 || strcmp(ext, ".mjs") == 0) return "application/javascript";
+    if (strcmp(ext, ".css") == 0) return "text/css";
+    if (strcmp(ext, ".json") == 0 || strcmp(ext, ".webmanifest") == 0) return "application/manifest+json";
+    if (strcmp(ext, ".svg") == 0) return "image/svg+xml";
+    if (strcmp(ext, ".png") == 0) return "image/png";
+    if (strcmp(ext, ".wasm") == 0) return "application/wasm";
+    return "application/octet-stream";
+}
+
+static void url_decode_safe(const char *src, char *dst, size_t max_len) {
+    size_t di = 0;
+    for (size_t i = 0; src[i] && di + 1 < max_len; i++) {
+        char c = src[i];
+        if (c == '+') {
+            c = ' ';
+        } else if (c == '%' && isxdigit((unsigned char)src[i + 1]) && isxdigit((unsigned char)src[i + 2])) {
+            char hex[3] = { src[i + 1], src[i + 2], 0 };
+            c = (char)strtol(hex, NULL, 16);
+            i += 2;
+        }
+        if (isalnum((unsigned char)c) || c == ' ' || c == '.' || c == ',' || c == '?' || c == '!' || c == '\'') {
+            dst[di++] = c;
+        }
+    }
+    dst[di] = '\0';
+}
+
+static void handle_speak(int cli, const char *url_path) {
+    const char *q = strstr(url_path, "text=");
+    char text[256] = {0};
+    if (q) url_decode_safe(q + 5, text, sizeof(text));
+
+    if (strlen(text) > 0) {
+        char cmd[512];
+        snprintf(cmd, sizeof(cmd),
+            "(espeak-ng \"%s\" --stdout 2>/dev/null || espeak \"%s\" --stdout 2>/dev/null) | aplay -q &",
+            text, text);
+        int rc = system(cmd);
+        (void)rc;
+    }
+
+    const char *resp =
+        "HTTP/1.1 200 OK\r\n"
+        "Access-Control-Allow-Origin: *\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: 11\r\n\r\n"
+        "{\"ok\":true}";
+    send(cli, resp, strlen(resp), MSG_NOSIGNAL);
+}
+
+static void serve_static_file(int cli, const char *url_path) {
+    char clean[256] = {0};
+    const char *q = strchr(url_path, '?');
+    size_t len = q ? (size_t)(q - url_path) : strlen(url_path);
+    if (len >= sizeof(clean)) len = sizeof(clean) - 1;
+    memcpy(clean, url_path, len);
+
+    if (strcmp(clean, "/") == 0) strcpy(clean, "/index.html");
+    if (strstr(clean, "..")) { close(cli); return; }
+
+    char fpath[512];
+    snprintf(fpath, sizeof(fpath), "/userdata/www%s", clean);
+    FILE *f = fopen(fpath, "rb");
+    if (!f) {
+        const char *nf = "HTTP/1.1 404 Not Found\r\nAccess-Control-Allow-Origin: *\r\nContent-Length: 9\r\n\r\nNot Found";
+        send(cli, nf, strlen(nf), MSG_NOSIGNAL);
+        return;
+    }
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    rewind(f);
+
+    char hdr[320];
+    int hn = snprintf(hdr, sizeof(hdr),
+        "HTTP/1.1 200 OK\r\n"
+        "Access-Control-Allow-Origin: *\r\n"
+        "Content-Type: %s\r\n"
+        "Content-Length: %ld\r\n"
+        "Cache-Control: no-store\r\n\r\n",
+        mime_for(fpath), sz);
+    send(cli, hdr, (size_t)hn, MSG_NOSIGNAL);
+
+    uint8_t buf[16384];
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) {
+        if (send(cli, buf, n, MSG_NOSIGNAL) <= 0) break;
+    }
+    fclose(f);
+}
+
+static void *client_thread(void *arg) {
+    int cli = (int)(intptr_t)arg;
+    char req[1024] = {0};
+    if (recv(cli, req, sizeof(req) - 1, 0) <= 0) { close(cli); return NULL; }
+
+    char method[16] = {0}, path[256] = {0};
+    sscanf(req, "%15s %255s", method, path);
+
+    if (strcmp(path, "/stream") == 0) {
+        g_last_client_ms = now_ms();
+        const char *hdr =
+            "HTTP/1.1 200 OK\r\n"
+            "Access-Control-Allow-Origin: *\r\n"
+            "Content-Type: multipart/x-mixed-replace; boundary=frame\r\n"
+            "Cache-Control: no-cache\r\n\r\n";
+        if (send(cli, hdr, strlen(hdr), MSG_NOSIGNAL) > 0) {
+            uint8_t *local_jpg = malloc(MAX_JPG_SIZE);
+            uint64_t last_seq = 0;
+            while (g_running && local_jpg) {
+                g_last_client_ms = now_ms();
+                pthread_mutex_lock(&g_mtx);
+                uint64_t cur = g_seq;
+                size_t jlen = g_jpg_len;
+                if (cur != last_seq && jlen > 0) memcpy(local_jpg, g_jpg, jlen);
+                pthread_mutex_unlock(&g_mtx);
+
+                if (cur == last_seq || jlen == 0) { usleep(8000); continue; }
+                last_seq = cur;
+
+                char part[128];
+                int pn = snprintf(part, sizeof(part),
+                    "--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %zu\r\n\r\n",
+                    jlen);
+                if (send(cli, part, (size_t)pn, MSG_NOSIGNAL) <= 0) break;
+                if (send(cli, local_jpg, jlen, MSG_NOSIGNAL) <= 0) break;
+                if (send(cli, "\r\n", 2, MSG_NOSIGNAL) <= 0) break;
+            }
+            free(local_jpg);
+        }
+    } else if (strncmp(path, "/frame.jpg", 10) == 0) {
+        g_last_client_ms = now_ms();
+        uint8_t *local_jpg = malloc(MAX_JPG_SIZE);
+        pthread_mutex_lock(&g_mtx);
+        size_t jlen = g_jpg_len;
+        if (jlen > 0 && local_jpg) memcpy(local_jpg, g_jpg, jlen);
+        pthread_mutex_unlock(&g_mtx);
+        if (jlen > 0 && local_jpg) {
+            char hdr[256];
+            int hn = snprintf(hdr, sizeof(hdr),
+                "HTTP/1.1 200 OK\r\nAccess-Control-Allow-Origin: *\r\nContent-Type: image/jpeg\r\nContent-Length: %zu\r\nCache-Control: no-store\r\n\r\n", jlen);
+            send(cli, hdr, (size_t)hn, MSG_NOSIGNAL);
+            send(cli, local_jpg, jlen, MSG_NOSIGNAL);
+        } else {
+            const char *nf = "HTTP/1.1 503 Not Ready\r\nContent-Length: 0\r\n\r\n";
+            send(cli, nf, strlen(nf), MSG_NOSIGNAL);
+        }
+        free(local_jpg);
+    } else if (strncmp(path, "/speak", 6) == 0) {
+        handle_speak(cli, path);
+    } else {
+        serve_static_file(cli, path);
+    }
+    close(cli);
+    return NULL;
+}
+
+int main(void) {
+    signal(SIGINT, on_sigint);
+    signal(SIGTERM, on_sigint);
+
+    void *cam_lib = dlopen("/userdata/libssef_capture_rgb.so", RTLD_NOW);
+    if (!cam_lib) return 1;
+    int (*ssef_rgb_init)(void) = dlsym(cam_lib, "ssef_rgb_init");
+    int (*ssef_rgb_get_frame)(uint8_t *) = dlsym(cam_lib, "ssef_rgb_get_frame");
+    void (*ssef_rgb_close)(void) = dlsym(cam_lib, "ssef_rgb_close");
+
+    if (ssef_rgb_init() != 0) return 1;
+
+    int srv = socket(AF_INET, SOCK_STREAM, 0);
+    int opt = 1;
+    setsockopt(srv, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    struct sockaddr_in addr = {0};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = INADDR_ANY;
+    addr.sin_port = htons(8080);
+    bind(srv, (struct sockaddr *)&addr, sizeof(addr));
+    listen(srv, 8);
+    printf("[HYBRID EDGE MJPEG] Ready on http://0.0.0.0:8080 (On-demand 18 FPS)\n");
+
+    uint8_t *cam_buf = malloc(CAM_BYTES);
+    uint8_t *tmp_jpg = malloc(MAX_JPG_SIZE);
+    uint64_t last_encode_ms = 0;
+
+    while (g_running) {
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(srv, &rfds);
+        struct timeval tv = {0, 0};
+        if (select(srv + 1, &rfds, NULL, NULL, &tv) > 0) {
+            int cli = accept(srv, NULL, NULL);
+            if (cli >= 0) {
+                pthread_t tid;
+                pthread_create(&tid, NULL, client_thread, (void *)(intptr_t)cli);
+                pthread_detach(tid);
+            }
+        }
+
+        uint64_t t = now_ms();
+        /* Pause capture & JPEG compression completely when no client is active */
+        if (last_encode_ms != 0 && (t - g_last_client_ms > 2000)) {
+            usleep(50000);
+            continue;
+        }
+        /* Gate capture + encode to ~20 FPS (50ms) BEFORE touching RGA/VI buffers */
+        if (last_encode_ms != 0 && (t - last_encode_ms < 50)) {
+            usleep(8000);
+            continue;
+        }
+
+        static int logged_ok = 0;
+        int fret = ssef_rgb_get_frame(cam_buf);
+        if (fret != CAM_BYTES && fret != 0) {
+            usleep(10000);
+            continue;
+        }
+        if (!logged_ok) {
+            printf("[CAM] First valid frame captured! (ret=%d)\n", fret);
+            fflush(stdout);
+            logged_ok = 1;
+        }
+        last_encode_ms = now_ms();
+
+        jpg_writer_t w = { tmp_jpg, 0, MAX_JPG_SIZE };
+        if (stbi_write_jpg_to_func(jpg_write_cb, &w, CAM_W, CAM_H, 3, cam_buf, JPEG_QUALITY) && w.len > 0) {
+            pthread_mutex_lock(&g_mtx);
+            memcpy(g_jpg, tmp_jpg, w.len);
+            g_jpg_len = w.len;
+            g_seq++;
+            pthread_mutex_unlock(&g_mtx);
+        }
+    }
+
+    ssef_rgb_close();
+    free(cam_buf);
+    free(tmp_jpg);
+    close(srv);
+    return 0;
+}
