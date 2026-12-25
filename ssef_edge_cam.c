@@ -173,6 +173,61 @@ static void serve_static_file(int cli, const char *url_path) {
     fclose(f);
 }
 
+#include "oled_hud.h"
+
+static void parse_json_str(const char *buf, const char *key, char *out, size_t out_sz) {
+    out[0] = '\0';
+    char pat[32];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(buf, pat);
+    if (!p) return;
+    p = strchr(p + strlen(pat), ':');
+    if (!p) return;
+    while (*p == ':' || *p == ' ' || *p == '\t') p++;
+    if (*p != '"') return;
+    p++;
+    size_t i = 0;
+    while (*p && *p != '"' && i + 1 < out_sz) out[i++] = *p++;
+    out[i] = '\0';
+}
+
+static int parse_json_int(const char *buf, const char *key, int def_val) {
+    char pat[32];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(buf, pat);
+    if (!p) return def_val;
+    p = strchr(p + strlen(pat), ':');
+    if (!p) return def_val;
+    while (*p == ':' || *p == ' ' || *p == '\t') p++;
+    int val = def_val;
+    sscanf(p, "%d", &val);
+    return val;
+}
+
+static void handle_hud(int cli, const char *body_init, size_t body_init_len) {
+    char body[512] = {0};
+    size_t n = body_init_len < sizeof(body) - 1 ? body_init_len : sizeof(body) - 1;
+    if (n > 0) memcpy(body, body_init, n);
+    if (n == 0) {
+        ssize_t r = recv(cli, body, sizeof(body) - 1, 0);
+        if (r > 0) body[r] = '\0';
+    }
+    char sign[16] = {0}, status[24] = {0};
+    parse_json_str(body, "sign", sign, sizeof(sign));
+    parse_json_str(body, "status", status, sizeof(status));
+    int conf = parse_json_int(body, "conf", 0);
+    int prog = parse_json_int(body, "progress", 0);
+    oled_draw_hud(sign[0] ? sign : "-", conf, prog, status[0] ? status : "HOLD SIGN");
+
+    const char *ok =
+        "HTTP/1.1 200 OK\r\n"
+        "Access-Control-Allow-Origin: *\r\n"
+        "Content-Type: application/json\r\n"
+        "Content-Length: 11\r\n\r\n"
+        "{\"ok\":true}";
+    send(cli, ok, strlen(ok), MSG_NOSIGNAL);
+}
+
 static void *client_thread(void *arg) {
     int cli = (int)(intptr_t)arg;
     char req[2048] = {0};
@@ -255,6 +310,8 @@ static void *client_thread(void *arg) {
             send(cli, nf, strlen(nf), MSG_NOSIGNAL);
         }
         free(local_jpg);
+    } else if (strncmp(path, "/hud", 4) == 0) {
+        handle_hud(cli, body_init, body_init_len);
     } else if (strncmp(path, "/speak", 6) == 0) {
         handle_speak(cli, method, path, req, body_init, body_init_len);
     } else {
@@ -310,6 +367,7 @@ int main(void) {
     signal(SIGTERM, on_sigint);
     int vrc = system("amixer cset name='DAC LINEOUT Volume' 28 >/dev/null 2>&1");
     play_startup_chime();
+    oled_init();
     (void)vrc;
 
     void *cam_lib = dlopen("/userdata/libssef_capture_rgb.so", RTLD_NOW);
