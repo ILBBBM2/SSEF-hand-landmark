@@ -1,4 +1,5 @@
 #include "oled_hud.h"
+#include <errno.h>
 #include <fcntl.h>
 #include <linux/spi/spidev.h>
 #include <stdint.h>
@@ -74,15 +75,25 @@ static void gpio_export_out(int g) {
     int fd = open("/sys/class/gpio/export", O_WRONLY);
     if (fd >= 0) { int n = snprintf(b, sizeof(b), "%d", g); write(fd, b, n); close(fd); }
     snprintf(p, sizeof(p), "/sys/class/gpio/gpio%d/direction", g);
-    fd = open(p, O_WRONLY);
-    if (fd >= 0) { write(fd, "out", 3); close(fd); }
+    for (int i = 0; i < 20; i++) {
+        fd = open(p, O_WRONLY);
+        if (fd >= 0) { write(fd, "out", 3); close(fd); return; }
+        usleep(20000);
+    }
+    fprintf(stderr, "[OLED] gpio%d direction open failed: %s\n", g, strerror(errno));
 }
 
 static void gpio_set(int g, int v) {
     char p[64];
     snprintf(p, sizeof(p), "/sys/class/gpio/gpio%d/value", g);
     int fd = open(p, O_WRONLY);
-    if (fd >= 0) { write(fd, v ? "1" : "0", 1); close(fd); }
+    if (fd < 0) {
+        fprintf(stderr, "[OLED] gpio%d value open failed: %s\n", g, strerror(errno));
+        return;
+    }
+    if (write(fd, v ? "1" : "0", 1) != 1)
+        fprintf(stderr, "[OLED] gpio%d value write failed: %s\n", g, strerror(errno));
+    close(fd);
 }
 
 static void px(int x, int y, int on) {
@@ -107,29 +118,59 @@ static void draw_str(int x, int y, const char *s, int scale) {
 static void flush_fb(void) {
     if (spi_fd < 0) return;
     gpio_set(DC_GPIO, 1);
-    write(spi_fd, fb, sizeof(fb));
+    usleep(1000);
+    size_t off = 0;
+    while (off < sizeof(fb)) {
+        ssize_t n = write(spi_fd, fb + off, sizeof(fb) - off);
+        if (n <= 0) {
+            fprintf(stderr, "[OLED] fb write failed: %s\n", strerror(errno));
+            break;
+        }
+        off += (size_t)n;
+    }
+    static int logged = 0;
+    if (!logged) {
+        fprintf(stderr, "[OLED] first fb wrote=%zu/%zu\n", off, sizeof(fb));
+        logged = 1;
+    }
 }
 
 void oled_init(void) {
     gpio_export_out(DC_GPIO);
     gpio_export_out(RES_GPIO);
-    gpio_set(RES_GPIO, 1); usleep(10000);
-    gpio_set(RES_GPIO, 0); usleep(50000);
-    gpio_set(RES_GPIO, 1); usleep(50000);
+    gpio_set(RES_GPIO, 1); sleep(1);
+    gpio_set(RES_GPIO, 0); sleep(1);
+    gpio_set(RES_GPIO, 1); sleep(1);
 
     spi_fd = open(SPI_DEV, O_RDWR);
-    if (spi_fd < 0) return;
-    uint8_t mode = 0; uint32_t spd = 4000000;
-    ioctl(spi_fd, SPI_IOC_WR_MODE, &mode);
-    ioctl(spi_fd, SPI_IOC_WR_MAX_SPEED_HZ, &spd);
+    if (spi_fd < 0) {
+        fprintf(stderr, "[OLED] open %s failed: %s\n", SPI_DEV, strerror(errno));
+        return;
+    }
+    uint8_t mode = 0, bits = 8; uint32_t spd = 1000000;
+    if (ioctl(spi_fd, SPI_IOC_WR_MODE, &mode) < 0)
+        fprintf(stderr, "[OLED] WR_MODE failed: %s\n", strerror(errno));
+    if (ioctl(spi_fd, SPI_IOC_WR_BITS_PER_WORD, &bits) < 0)
+        fprintf(stderr, "[OLED] WR_BITS_PER_WORD failed: %s\n", strerror(errno));
+    if (ioctl(spi_fd, SPI_IOC_WR_MAX_SPEED_HZ, &spd) < 0)
+        fprintf(stderr, "[OLED] WR_MAX_SPEED_HZ failed: %s\n", strerror(errno));
+    uint8_t rmode = 255, rbits = 255; uint32_t rspd = 0;
+    ioctl(spi_fd, SPI_IOC_RD_MODE, &rmode);
+    ioctl(spi_fd, SPI_IOC_RD_BITS_PER_WORD, &rbits);
+    ioctl(spi_fd, SPI_IOC_RD_MAX_SPEED_HZ, &rspd);
+    fprintf(stderr, "[OLED] readback mode=%u bits=%u speed=%uHz\n", rmode, rbits, rspd);
 
     const uint8_t cmds[] = {
         0xAE, 0xD5,0xA0, 0xA8,0x3F, 0xD3,0x00, 0x40, 0x20,0x00,
+        0x21,0x00,0x7F, 0x22,0x00,0x07,
         0xA1, 0xC8, 0xDA,0x12, 0x81,0xDF, 0xD9,0x82, 0xDB,0x34,
         0xA4, 0xA6, 0xAF
     };
     gpio_set(DC_GPIO, 0);
-    write(spi_fd, cmds, sizeof(cmds));
+    usleep(1000);
+    ssize_t wn = write(spi_fd, cmds, sizeof(cmds));
+    fprintf(stderr, "[OLED] init %s wrote=%zd/%zu\n", SPI_DEV, wn, sizeof(cmds));
+    usleep(100000);
     oled_draw_hud("-", 0, 0, "SSEF READY");
 }
 
